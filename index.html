@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#10243a">
+  <meta name="description" content="CHAMBRE MAP - cartographie professionnelle des chambres télécoms">
+  <title>CHAMBRE MAP</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <style>
+    :root{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#142235;background:#f3f6f9}
+    *{box-sizing:border-box} body{margin:0} header{background:#10243a;color:white;padding:14px 16px;display:flex;align-items:center;justify-content:space-between;gap:12px}
+    header h1{font-size:19px;margin:0;letter-spacing:.5px} header small{opacity:.8}
+    main{max-width:1000px;margin:auto;padding:14px}
+    .panel{background:white;border:1px solid #dce4ec;border-radius:14px;padding:14px;margin-bottom:12px;box-shadow:0 2px 8px #10243a0a}
+    input,textarea,button{font:inherit;width:100%;padding:12px;border:1px solid #cbd5df;border-radius:9px;margin:5px 0}
+    textarea{min-height:75px} button{background:#1769aa;color:white;border:0;font-weight:650;cursor:pointer}
+    button.secondary{background:#e8eef4;color:#142235} button.danger{background:#a93232}
+    .row{display:flex;gap:8px}.row>*{flex:1;min-width:0}
+    #map{height:55vh;min-height:340px;border-radius:12px;z-index:1}
+    .muted{color:#607184;font-size:13px}.hidden{display:none!important}.status{padding:10px;border-radius:8px;background:#edf3f8;margin:8px 0;font-size:14px}
+    .chamber{border-top:1px solid #e6ebf0;padding:10px 0}.chamber strong{display:block}
+    label{font-size:13px;font-weight:600;display:block;margin-top:8px}
+    .topline{display:flex;align-items:center;justify-content:space-between;gap:10px}
+    @media(max-width:520px){.row{flex-direction:column;gap:0}#map{height:52vh}}
+  </style>
+</head>
+<body>
+<header><div><h1>CHAMBRE MAP</h1><small>Cartographie des chambres télécoms</small></div><button id="logoutBtn" class="secondary hidden" style="width:auto;margin:0">Déconnexion</button></header>
+<main>
+  <section id="authPanel" class="panel">
+    <h2 id="authTitle" style="margin-top:0">Connexion</h2>
+    <div id="signupFields" class="hidden">
+      <label>Nom</label><input id="nom" autocomplete="name" placeholder="Nom et prénom">
+      <label>Entreprise</label><input id="entreprise" placeholder="Entreprise">
+      <label>Téléphone</label><input id="telephone" autocomplete="tel" placeholder="Téléphone">
+      <label>SIRET (facultatif)</label><input id="siret" placeholder="SIRET">
+    </div>
+    <label>Adresse e-mail</label><input id="email" type="email" autocomplete="email" placeholder="nom@entreprise.fr">
+    <label>Mot de passe</label><input id="password" type="password" autocomplete="current-password" placeholder="Mot de passe">
+    <button id="authBtn">Se connecter</button>
+    <button id="switchAuth" class="secondary">Créer un compte professionnel</button>
+    <div id="authMsg" class="status hidden"></div>
+  </section>
+
+  <section id="appPanel" class="hidden">
+    <div class="panel">
+      <div class="topline"><div><strong id="welcome">Bienvenue</strong><div id="accountStatus" class="muted"></div></div><button id="locateBtn" style="width:auto">Ma position GPS</button></div>
+      <div id="gateMsg" class="status hidden"></div>
+    </div>
+    <section id="mapPanel" class="panel hidden">
+      <div class="topline"><h2 style="margin:0 0 10px">Carte</h2><button id="layerBtn" class="secondary" style="width:auto">Vue satellite</button></div>
+      <div id="map"></div>
+      <p class="muted">Touchez un repère pour consulter les informations de la chambre.</p>
+    </section>
+    <section id="adminPanel" class="panel hidden">
+      <h2 style="margin-top:0">Ajouter une chambre</h2>
+      <p class="muted">Placez d'abord le repère sur la carte en touchant son emplacement, puis complétez les informations.</p>
+      <div id="chosenCoords" class="status">Aucun emplacement sélectionné.</div>
+      <label>Référence</label><input id="reference" placeholder="Ex. CH-001">
+      <label>Adresse</label><input id="adresse" placeholder="Adresse de la chambre">
+      <label>Description</label><textarea id="description" placeholder="Informations complémentaires"></textarea>
+      <label>Photo (JPEG, 10 Mo maximum)</label><input id="photo" type="file" accept="image/jpeg">
+      <button id="saveChamber">Enregistrer la chambre</button>
+      <div id="adminMsg" class="status hidden"></div>
+    </section>
+    <section class="panel">
+      <h2 style="margin-top:0">Recherche</h2>
+      <input id="search" placeholder="Rechercher une référence ou une adresse">
+      <div id="results"></div>
+    </section>
+  </section>
+</main>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script type="module">
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
+
+const SUPABASE_URL = 'https://cojeptjgfaizijeqqfec.supabase.co';
+const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_VgRKNgPk-SrLPpPWR8fCIQ_wrcwqyBp';
+const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
+
+const $ = id => document.getElementById(id);
+let isSignup = false, currentUser = null, profile = null, map = null, markers = [], selectedPoint = null, streetLayer = null, satelliteLayer = null, satelliteOn = false, chambers = [];
+
+function message(id, text, show=true){ const el=$(id); el.textContent=text; el.classList.toggle('hidden',!show); }
+function escapeHtml(s=''){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+
+$('switchAuth').onclick=()=>{
+  isSignup=!isSignup;
+  $('signupFields').classList.toggle('hidden',!isSignup);
+  $('authTitle').textContent=isSignup?'Inscription professionnelle':'Connexion';
+  $('authBtn').textContent=isSignup?'Créer mon compte':'Se connecter';
+  $('switchAuth').textContent=isSignup?'J’ai déjà un compte':'Créer un compte professionnel';
+  $('password').autocomplete=isSignup?'new-password':'current-password';
+  message('authMsg','',false);
+};
+
+$('authBtn').onclick=async()=>{
+  message('authMsg','',false);
+  const email=$('email').value.trim(), password=$('password').value;
+  if(!email||!password){message('authMsg','Renseigne ton e-mail et ton mot de passe.');return;}
+  $('authBtn').disabled=true;
+  try{
+    if(isSignup){
+      const {data,error}=await supabase.auth.signUp({email,password,options:{data:{
+        nom:$('nom').value.trim(), entreprise:$('entreprise').value.trim(),
+        telephone:$('telephone').value.trim(), siret:$('siret').value.trim()
+      }}});
+      if(error) throw error;
+      message('authMsg',data.session?'Compte créé.':'Compte créé. Vérifie ton e-mail si Supabase demande une confirmation.');
+      if(data.session) await loadApp(data.session.user);
+    }else{
+      const {data,error}=await supabase.auth.signInWithPassword({email,password});
+      if(error) throw error;
+      await loadApp(data.user);
+    }
+  }catch(e){message('authMsg',e.message||'Une erreur est survenue.');}
+  finally{$('authBtn').disabled=false;}
+};
+
+$('logoutBtn').onclick=async()=>{await supabase.auth.signOut();location.reload();};
+
+async function loadApp(user){
+  currentUser=user;
+  $('authPanel').classList.add('hidden');$('appPanel').classList.remove('hidden');$('logoutBtn').classList.remove('hidden');
+  const {data:p,error}=await supabase.from('profiles').select('nom,entreprise,role,statut').eq('id',user.id).maybeSingle();
+  if(error){message('gateMsg','Impossible de lire ton profil : '+error.message);return;}
+  profile=p;
+  if(!p){message('gateMsg','Profil introuvable. Contacte l’administrateur.');return;}
+  $('welcome').textContent='Bonjour '+(p.nom||user.email);
+  $('accountStatus').textContent=(p.entreprise||'')+' · '+p.role+' · '+p.statut;
+  if(p.role==='admin'){
+    showMap();$('adminPanel').classList.remove('hidden');await loadChambers();return;
+  }
+  if(p.role!=='professionnel'||p.statut!=='valide'){
+    message('gateMsg','Ton compte est en attente de validation par l’administrateur.');return;
+  }
+  const {data:subs,error:subErr}=await supabase.from('abonnements').select('statut,date_fin').eq('user_id',user.id).eq('statut','actif').order('date_fin',{ascending:false}).limit(1);
+  if(subErr){message('gateMsg','Impossible de vérifier l’abonnement : '+subErr.message);return;}
+  const active=(subs||[]).some(s=>s.date_fin && new Date(s.date_fin)>new Date());
+  if(!active){message('gateMsg','Ton compte est validé, mais aucun abonnement mensuel actif n’est trouvé.');return;}
+  showMap();await loadChambers();
+}
+
+function showMap(){
+  $('gateMsg').classList.add('hidden');$('mapPanel').classList.remove('hidden');
+  if(map)return;
+  map=L.map('map').setView([46.6,2.4],6);
+  streetLayer=L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap contributors',maxZoom:19});
+  satelliteLayer=L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{attribution:'Tiles © Esri',maxZoom:19});
+  streetLayer.addTo(map);
+  map.on('click',e=>{
+    if(profile?.role!=='admin')return;
+    selectedPoint=e.latlng;
+    $('chosenCoords').textContent=`Emplacement choisi : ${e.latlng.lat.toFixed(6)}, ${e.latlng.lng.toFixed(6)}`;
+  });
+  setTimeout(()=>map.invalidateSize(),150);
+}
+$('layerBtn').onclick=()=>{
+  if(!map)return;
+  if(satelliteOn){map.removeLayer(satelliteLayer);streetLayer.addTo(map);$('layerBtn').textContent='Vue satellite';}
+  else{map.removeLayer(streetLayer);satelliteLayer.addTo(map);$('layerBtn').textContent='Vue plan';}
+  satelliteOn=!satelliteOn;
+};
+$('locateBtn').onclick=()=>{
+  if(!navigator.geolocation){alert('La géolocalisation n’est pas disponible.');return;}
+  navigator.geolocation.getCurrentPosition(pos=>{
+    showMap();const p=[pos.coords.latitude,pos.coords.longitude];map.setView(p,17);
+    L.circleMarker(p,{radius:8,color:'#0878d1',fillColor:'#0878d1',fillOpacity:.8}).addTo(map).bindPopup('Ma position');
+  },err=>alert('Position GPS impossible : '+err.message),{enableHighAccuracy:true,timeout:12000});
+};
+
+async function photoUrl(path){
+  if(!path)return '';
+  const {data,error}=await supabase.storage.from('chambres-photos').createSignedUrl(path,3600);
+  return error?'':data.signedUrl;
+}
+async function loadChambers(){
+  const {data,error}=await supabase.from('chambres').select('id,reference,latitude,longitude,adresse,description,photo_url').order('created_at',{ascending:false});
+  if(error){message('gateMsg','Erreur de chargement des chambres : '+error.message);return;}
+  chambers=data||[];markers.forEach(m=>map.removeLayer(m));markers=[];
+  for(const c of chambers){
+    const marker=L.marker([c.latitude,c.longitude]).addTo(map);
+    const photo=await photoUrl(c.photo_url);
+    marker.bindPopup(`<b>${escapeHtml(c.reference)}</b><br>${escapeHtml(c.adresse||'')}<br>${escapeHtml(c.description||'')}${photo?`<br><img src="${photo}" alt="Photo de la chambre" style="max-width:190px;margin-top:6px;border-radius:6px">`:''}`);
+    markers.push(marker);
+  }
+  renderResults(chambers);
+  if(chambers.length){const group=L.featureGroup(markers);map.fitBounds(group.getBounds().pad(.15));}
+}
+function renderResults(items){
+  $('results').innerHTML=items.length?items.map(c=>`<div class="chamber"><strong>${escapeHtml(c.reference)}</strong><span>${escapeHtml(c.adresse||'Adresse non renseignée')}</span><div class="muted">${escapeHtml(c.description||'')}</div><button class="secondary" data-lat="${c.latitude}" data-lng="${c.longitude}">Voir sur la carte</button></div>`).join(''):'<p class="muted">Aucune chambre à afficher.</p>';
+  $('results').querySelectorAll('button[data-lat]').forEach(b=>b.onclick=()=>{map.setView([+b.dataset.lat,+b.dataset.lng],18);});
+}
+$('search').oninput=()=>{
+  const q=$('search').value.toLowerCase().trim();
+  renderResults(chambers.filter(c=>(c.reference||'').toLowerCase().includes(q)||(c.adresse||'').toLowerCase().includes(q)));
+};
+$('saveChamber').onclick=async()=>{
+  if(profile?.role!=='admin')return;
+  if(!selectedPoint){message('adminMsg','Touche la carte pour choisir l’emplacement.');return;}
+  const reference=$('reference').value.trim();
+  if(!reference){message('adminMsg','Renseigne la référence.');return;}
+  $('saveChamber').disabled=true;
+  try{
+    let photoPath=null;const file=$('photo').files[0];
+    if(file){
+      if(file.type!=='image/jpeg')throw new Error('Choisis une photo au format JPEG.');
+      if(file.size>10*1024*1024)throw new Error('La photo dépasse 10 Mo.');
+      photoPath=`${currentUser.id}/${crypto.randomUUID()}.jpg`;
+      const {error:upErr}=await supabase.storage.from('chambres-photos').upload(photoPath,file,{contentType:'image/jpeg',upsert:false});
+      if(upErr)throw upErr;
+    }
+    const {error}=await supabase.from('chambres').insert({reference,latitude:selectedPoint.lat,longitude:selectedPoint.lng,adresse:$('adresse').value.trim(),description:$('description').value.trim(),photo_url:photoPath});
+    if(error)throw error;
+    message('adminMsg','Chambre enregistrée.');
+    $('reference').value='';$('adresse').value='';$('description').value='';$('photo').value='';selectedPoint=null;
+    $('chosenCoords').textContent='Aucun emplacement sélectionné.';
+    await loadChambers();
+  }catch(e){message('adminMsg',e.message||'Erreur lors de l’enregistrement.');}
+  finally{$('saveChamber').disabled=false;}
+};
+
+const {data:{session}}=await supabase.auth.getSession();
+if(session?.user)await loadApp(session.user);
+supabase.auth.onAuthStateChange((_event,session)=>{if(session?.user&&!currentUser)loadApp(session.user);});
+if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}));}
+</script>
+</body>
+</html>
